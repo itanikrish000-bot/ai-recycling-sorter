@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI Recycling Sorter</title>
+
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@latest/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@0.8/dist/teachablemachine-image.min.js"></script>
+
+<style>
+body {
+font-family: Arial, sans-serif;
+text-align: center;
+background: #f1f5f2;
+padding: 20px;
+}
+h1 { color: #247344; }
+button {
+padding: 12px 18px;
+margin: 8px;
+border: 0;
+border-radius: 8px;
+background: #247344;
+color: white;
+font-size: 16px;
+cursor: pointer;
+}
+#camera { margin: 20px auto; }
+#result {
+font-size: 24px;
+font-weight: bold;
+margin: 15px;
+}
+#status { margin: 12px; }
+</style>
+</head>
+
+<body>
+<h1>AI Recycling Sorter</h1>
+<p>Connect the Arduino, start the camera, and show an item.</p>
+
+<button id="connectButton">1. Connect Arduino</button>
+<button id="startButton">2. Start AI Camera</button>
+
+<div id="status">Arduino: Not connected</div>
+<div id="camera"></div>
+<div id="result">Waiting for an object...</div>
+<div id="confidence"></div>
+
+<script>
+const MODEL_URL =
+"https://teachablemachine.withgoogle.com/models/1QwJQVLav/";
+
+let model;
+let webcam;
+let port;
+let writer;
+let running = false;
+let lastSent = "";
+let candidate = "";
+let candidateCount = 0;
+let lastSendTime = 0;
+
+const statusBox = document.getElementById("status");
+const resultBox = document.getElementById("result");
+const confidenceBox = document.getElementById("confidence");
+
+document.getElementById("connectButton").onclick = connectArduino;
+document.getElementById("startButton").onclick = startCamera;
+
+async function connectArduino() {
+try {
+if (!("serial" in navigator)) {
+alert("Use Chrome on your Chromebook to connect the Arduino.");
+return;
+}
+
+port = await navigator.serial.requestPort();
+await port.open({ baudRate: 9600 });
+
+writer = port.writable.getWriter();
+statusBox.textContent = "Arduino: Connected!";
+} catch (error) {
+statusBox.textContent = "Arduino connection failed: " + error.message;
+}
+}
+
+async function sendToArduino(command) {
+if (!writer) {
+statusBox.textContent = "Connect the Arduino first!";
+return;
+}
+
+try {
+const message = new TextEncoder().encode(command + "\n");
+await writer.write(message);
+statusBox.textContent = "Arduino connected — sent: " + command;
+} catch (error) {
+statusBox.textContent = "Could not send command: " + error.message;
+}
+}
+
+async function startCamera() {
+try {
+if (running) return;
+
+if (!model) {
+resultBox.textContent = "Loading AI model...";
+model = await tmImage.load(
+MODEL_URL + "model.json",
+MODEL_URL + "metadata.json"
+);
+}
+
+webcam = new tmImage.Webcam(320, 320, true);
+await webcam.setup();
+await webcam.play();
+
+document.getElementById("camera").appendChild(webcam.canvas);
+running = true;
+resultBox.textContent = "Camera running — show an object!";
+predictLoop();
+} catch (error) {
+resultBox.textContent = "Camera/model error: " + error.message;
+}
+}
+
+async function predictLoop() {
+if (!running) return;
+
+webcam.update();
+const predictions = await model.predict(webcam.canvas);
+
+predictions.sort((a, b) => b.probability - a.probability);
+
+const best = predictions[0];
+const label = best.className.trim().toLowerCase();
+const score = best.probability;
+
+resultBox.textContent = "Detected: " + best.className;
+confidenceBox.textContent =
+"Confidence: " + (score * 100).toFixed(1) + "%";
+
+let command = "";
+
+if (score >= 0.80) {
+if (label.includes("plastic")) command = "PLASTIC";
+else if (label.includes("metal")) command = "METAL";
+else if (label.includes("paper") || label.includes("cardboard"))
+command = "PAPER";
+}
+
+if (!command) {
+candidate = "";
+candidateCount = 0;
+} else if (command === candidate) {
+candidateCount++;
+} else {
+candidate = command;
+candidateCount = 1;
+}
+
+if (
+command &&
+candidateCount >= 3 &&
+command !== lastSent &&
+Date.now() - lastSendTime > 1500
+) {
+await sendToArduino(command);
+lastSent = command;
+lastSendTime = Date.now();
+}
+
+requestAnimationFrame(predictLoop);
+}
+</script>
+</body>
+</html>
